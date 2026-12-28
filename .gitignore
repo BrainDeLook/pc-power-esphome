@@ -4,3 +4,8 @@ secrets.yaml
 *.log
 test.yaml
 __pycache__/
+*.key
+*private*.pem
+release-key.pem
+*.bin.gz
+dist/

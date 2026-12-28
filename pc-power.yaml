@@ -7,7 +7,7 @@ esphome:
   friendly_name: ${display_name}
   project:
     name: braindelook.pcie_power
-    version: "0.2.0-rc2"
+    version: "0.3.0"
   compile_process_limit: 4
   on_boot:
     priority: -100

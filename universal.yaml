@@ -1,0 +1,31 @@
+packages:
+  hardware: !include pc-power.yaml
+
+external_components:
+  - source: components
+    components: [pc_release]
+
+wifi:
+  reboot_timeout: 0s
+
+logger:
+  baud_rate: 115200
+
+improv_serial:
+
+provisioning:
+  timeout: 10min
+
+api:
+  encryption: {}
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+
+update:
+  - platform: pc_release
+    name: "Прошивка PC Power"
+    sequence: 3
+    power: power_contact
+    ready: ready
