@@ -26,6 +26,6 @@ ota:
 update:
   - platform: pc_release
     name: "Прошивка PC Power"
-    sequence: 3
+    sequence: 4
     power: power_contact
     ready: ready

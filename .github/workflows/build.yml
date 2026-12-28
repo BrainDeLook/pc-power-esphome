@@ -9,6 +9,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Test U2 signal filter and reset policy
+        run: g++ -std=c++17 -Wall -Wextra -Werror tests/guard.cpp -o /tmp/u2-test && /tmp/u2-test
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"

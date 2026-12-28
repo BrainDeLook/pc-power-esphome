@@ -7,12 +7,22 @@ esphome:
   friendly_name: ${display_name}
   project:
     name: braindelook.pcie_power
-    version: "0.3.0"
+    version: "0.3.1"
+  includes: [u2_guard.h]
   compile_process_limit: 4
   on_boot:
-    priority: -100
-    then:
-      - script.execute: settle
+    # Before GPIOSwitch::setup (800). Never replay HIGH on a cold boot.
+    - priority: 810
+      then:
+        - lambda: |-
+            id(last_command) = global_preferences->make_preference<uint32_t>(0x55324331, false);
+            uint32_t marker = 0;
+            const auto reason = ESP.getResetInfoPtr()->reason;
+            if (id(last_command).load(&marker) && resume_high(reason, marker))
+              id(power_contact).set_restore_mode(switch_::SWITCH_ALWAYS_ON);
+    - priority: -100
+      then:
+        - script.execute: settle
 
 esp8266:
   board: esp8285
@@ -67,6 +77,11 @@ switch:
     internal: true
     pin: GPIO12
     restore_mode: ALWAYS_OFF
+    on_state:
+      - lambda: |-
+          const uint32_t marker = x ? U2_HIGH_MARKER : 0;
+          if (!id(last_command).save(&marker))
+            ESP_LOGW("pc", "RTC command save failed");
 
   - platform: template
     id: pc_power
@@ -84,9 +99,8 @@ switch:
           target: false
 
 globals:
-  - id: acknowledged
-    type: bool
-    initial_value: 'false'
+  - id: last_command
+    type: esphome::ESPPreferenceObject
   - id: corrections
     type: uint32_t
     initial_value: '0'
@@ -106,6 +120,19 @@ script:
             - lambda: id(power_contact).control(target);
             - script.execute: settle
 
+  - id: confirm_feedback
+    mode: restart
+    parameters:
+      expected: bool
+    then:
+      - delay: 50ms
+      - lambda: |-
+          if (id(feedback).state || id(ready).state ||
+              !u2_guard.confirm(millis(), expected, id(power_contact).state)) return;
+          id(power_contact).control(!expected);
+          id(correction_count).publish_state(++id(corrections));
+          ESP_LOGI("pc", "U2 confirmed t=%u GPIO12=%d", millis(), id(power_contact).state);
+
   - id: settle
     mode: restart
     then:
@@ -115,7 +142,7 @@ script:
             binary_sensor.is_off: feedback
           then:
             - lambda: |-
-                id(acknowledged) = false;
+                u2_guard = U2Guard{};
                 id(pc_power).publish_state(id(power_contact).state);
                 id(ready).publish_state(true);
 
@@ -135,27 +162,21 @@ binary_sensor:
     id: feedback
     internal: true
     on_press:
+      - script.stop: confirm_feedback
       - script.stop: settle
+      - lambda: u2_guard.pressed(millis());
       - binary_sensor.template.publish:
           id: ready
           state: OFF
     on_release:
       - script.execute: settle
-    # U2 emulates the original active-low button. Only accept the measured pulse band.
-    on_click:
-      min_length: 115ms
-      max_length: 290ms
-      then:
-        - delay: 50ms
-        - if:
-            condition:
-              lambda: return !id(feedback).state && !id(acknowledged);
-            then:
-              - lambda: id(acknowledged) = true;
-              - switch.toggle: power_contact
-              - lambda: |-
-                  id(correction_count).publish_state(++id(corrections));
-                  ESP_LOGI("pc", "U2 t=%u GPIO12=%d", millis(), id(power_contact).state);
+      - if:
+          condition:
+            lambda: return u2_guard.released(millis(), id(power_contact).state);
+          then:
+            - script.execute:
+                id: confirm_feedback
+                expected: !lambda return id(power_contact).state;
 
 sensor:
   - platform: template
