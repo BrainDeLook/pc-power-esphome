@@ -1,0 +1,24 @@
+substitutions:
+  device_name: pc-power
+  display_name: "PC Power"
+
+packages:
+  pc_power:
+    url: https://github.com/BrainDeLook/pc-power-esphome
+    ref: main
+    refresh: 0s
+    files: [pc-power.yaml]
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+api:
+  encryption:
+    key: !secret pc_power_key
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    encryption: {}
