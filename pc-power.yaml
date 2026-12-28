@@ -7,22 +7,59 @@ esphome:
   friendly_name: ${display_name}
   project:
     name: braindelook.pcie_power
-    version: "0.1.0"
+    version: "0.2.0-rc2"
   compile_process_limit: 4
+  on_boot:
+    priority: -100
+    then:
+      - script.execute: settle
 
 esp8266:
   board: esp8285
+  restore_from_flash: true
   early_pin_init: false
   board_flash_mode: dout
 
 logger:
   baud_rate: 0
-  level: WARN
+  level: INFO
 
-status_led:
-  pin:
-    number: GPIO13
-    inverted: true
+output:
+  - platform: gpio
+    id: indicator
+    pin:
+      number: GPIO13
+      inverted: true
+
+select:
+  - platform: template
+    name: Wi-Fi LED
+    id: led_mode
+    # Allocate the saved LED setting after Wi-Fi (250) to preserve the provisioned network.
+    setup_priority: 180
+    entity_category: config
+    icon: mdi:led-on
+    optimistic: true
+    restore_value: true
+    initial_option: "Wi-Fi"
+    options:
+      - "Wi-Fi"
+      - "Питание ПК"
+      - "Включён"
+      - "Выключен"
+
+interval:
+  - interval: 500ms
+    then:
+      - lambda: |-
+          static bool phase = false;
+          phase = !phase;
+          const auto mode = id(led_mode).current_option();
+          const bool light = mode == "Включён" ||
+              (mode == "Питание ПК" && id(pc_power).state) ||
+              (mode == "Wi-Fi" && (wifi::global_wifi_component->is_connected() || phase));
+          if (light) id(indicator).turn_on();
+          else id(indicator).turn_off();
 
 switch:
   - platform: gpio
@@ -31,35 +68,99 @@ switch:
     pin: GPIO12
     restore_mode: ALWAYS_OFF
 
-button:
   - platform: template
-    name: Power button
-    icon: mdi:power
-    on_press:
-      - script.execute: press_power
+    id: pc_power
+    name: "Питание ПК"
+    icon: mdi:desktop-tower
+    optimistic: false
+    restore_mode: DISABLED
+    turn_on_action:
+      - script.execute:
+          id: request_power
+          target: true
+    turn_off_action:
+      - script.execute:
+          id: request_power
+          target: false
+
+globals:
+  - id: acknowledged
+    type: bool
+    initial_value: 'false'
+  - id: corrections
+    type: uint32_t
+    initial_value: '0'
 
 script:
-  - id: press_power
-    mode: single
+  - id: request_power
+    parameters:
+      target: bool
     then:
-      - switch.turn_on: power_contact
-      - delay: 350ms
-      - switch.turn_off: power_contact
+      - if:
+          condition:
+            lambda: return id(ready).state && !id(feedback).state && id(power_contact).state != target;
+          then:
+            - binary_sensor.template.publish:
+                id: ready
+                state: OFF
+            - lambda: id(power_contact).control(target);
+            - script.execute: settle
 
-sensor:
-  - platform: pulse_meter
-    id: power_pulses
-    internal: true
-    pin: GPIO0
-    timeout: 2s
-    internal_filter: 10ms
+  - id: settle
+    mode: restart
+    then:
+      - delay: 4s
+      - if:
+          condition:
+            binary_sensor.is_off: feedback
+          then:
+            - lambda: |-
+                id(acknowledged) = false;
+                id(pc_power).publish_state(id(power_contact).state);
+                id(ready).publish_state(true);
 
 binary_sensor:
   - platform: template
-    name: Power
-    device_class: power
-    lambda: |-
-      if (!id(power_pulses).has_state()) return {};
-      return id(power_pulses).state > 60;
-    filters:
-      - delayed_on: 500ms
+    name: GPIO12 command
+    entity_category: diagnostic
+    lambda: return id(power_contact).state;
+  - platform: template
+    name: Controller ready
+    id: ready
+    entity_category: diagnostic
+  - platform: gpio
+    pin:
+      number: GPIO0
+      inverted: true
+    id: feedback
+    internal: true
+    on_press:
+      - script.stop: settle
+      - binary_sensor.template.publish:
+          id: ready
+          state: OFF
+    on_release:
+      - script.execute: settle
+    # U2 emulates the original active-low button. Only accept the measured pulse band.
+    on_click:
+      min_length: 115ms
+      max_length: 290ms
+      then:
+        - delay: 50ms
+        - if:
+            condition:
+              lambda: return !id(feedback).state && !id(acknowledged);
+            then:
+              - lambda: id(acknowledged) = true;
+              - switch.toggle: power_contact
+              - lambda: |-
+                  id(correction_count).publish_state(++id(corrections));
+                  ESP_LOGI("pc", "U2 t=%u GPIO12=%d", millis(), id(power_contact).state);
+
+sensor:
+  - platform: template
+    name: U2 corrections
+    id: correction_count
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: never
